@@ -11,3 +11,7 @@ sfx/manifest.md
 data.json
 *.log
 node_modules/
+
+# Monolith locale tables. The game loads assets/l10n/<kind>/<locale>.json.
+assets/localization/common.json
+assets/strings.json
