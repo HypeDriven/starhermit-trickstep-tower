@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T09:42:42.151857+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-11-28T15:50:30.975299+00:00",
+    "coverArtUpdatedAt": "2026-12-01T22:33:19.293501+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-11-28T15:50:30.965316+00:00",
+      "deployedAt": "2026-12-01T22:33:19.283003+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.53.0",
+      "engineVersion": "1.55.0",
       "deployWarning": null
     },
     "description": "Jump through a clockwork tower, learn its deceptive traps, and use quick retries to reach each exit.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-11-28T15:50:31.290Z",
-  "sourceCommit": "3d75f6c07a112567e1dfee8b41634897000a1995",
-  "bytesReceived": 1831781,
-  "archiveSha256": "6c67f14560b2313cc4179877271b7044b6f1c8322451bfb9818f25a432ac8be5",
+  "publishedAt": "2026-12-01T22:33:19.381Z",
+  "sourceCommit": "b3244204045f96abde0afcd773a9eff0b0df826c",
+  "bytesReceived": 1831681,
+  "archiveSha256": "1ab67edcaccef6cb5e447c11f29fef3c70f96d2d76b4b1afa2bf02582b8ea476",
   "indexSha256": "c56683881bcee728095cecd539026a857d6095de542b7df49161915a9fdadd87",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 1831781,
+    "bytesReceived": 1831681,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.53.0",
+    "engineVersion": "1.55.0",
     "deployWarning": null
   },
   "liveVerification": {
