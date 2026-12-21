@@ -17,7 +17,7 @@ import { bindings, isDown, onAction, setTouchControls, touchControlsVisible, vib
 import * as ui from "starhermit:ui";
 import { clipboard } from "starhermit:engine";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
-import { C, R, SaveModel, type Breakdown, type Ev, type Input, type Level, type State } from "./game.ts";
+import { C, Ghost, Notes, R, SaveModel, type Breakdown, type Ev, type GhostPose, type GhostRecord, type Input, type Level, type Snapshot, type State } from "./game.ts";
 import * as audio from "./audio.ts";
 import { L, pt, t } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -51,10 +51,31 @@ export class Session {
   newly: string[] = [];
   lb: LbLine | null = null;
   limitW = 0;
+  readonly ghostKey: string;
+  readonly previousGhost: GhostRecord | null;
+  trace: string;
+  traceStart = 0;
   constructor(public level: Level, public mode: Mode, public opts: Record<string, unknown> = {}) {
     this.ranked = mode === "journey" || mode === "daily" || mode === "challenge";
     this.state = R.createState(level);
     this.startedAt = platform.nowMs();
+    this.ghostKey = Ghost.routeKey(level, mode);
+    this.previousGhost = platform.doc().ghosts[this.ghostKey] ?? null;
+    this.trace = Ghost.encodePose(this.state.player);
+  }
+  ghostPose(): GhostPose | null {
+    return platform.options.climbGhost ? Ghost.poseAt(this.previousGhost, this.state.tick) : null;
+  }
+  restoreTrace(snapshot: Snapshot): void {
+    const state = this.state;
+    if (snapshot.trace !== undefined && snapshot.traceStart !== undefined &&
+      snapshot.traceStart + Ghost.traceLength(snapshot.trace) === state.tick + 1) {
+      this.trace = snapshot.trace;
+      this.traceStart = snapshot.traceStart;
+    } else {
+      this.trace = Ghost.encodePose(state.player);
+      this.traceStart = state.tick;
+    }
   }
   sampleInput(): Input {
     const left = isDown("left"), right = isDown("right");
@@ -65,6 +86,7 @@ export class Session {
   }
   tick(): void {
     const s = this.state;
+    const tick = s.tick;
     const inp = this.sampleInput();
     const wasAirborne = !s.player.onGround;
     const prevInvalid = s.invalid;
@@ -74,6 +96,7 @@ export class Session {
       else this.commands.push({ tick: s.tick, input: inp });
     }
     const events = R.step(s, inp);
+    if (s.tick > tick) this.trace = Ghost.appendPose(this.trace, s.player);
     if (s.invalid > prevInvalid) { sound("invalid"); announce(t("invalidAction"), true); }
     for (const ev of events) this.onEvent(ev);
     if (wasAirborne && s.player.onGround) sound("land");
@@ -95,8 +118,13 @@ export class Session {
       case "death":
         sound("death"); haptic(60); render.kickShake(0.7); render.burst(wx, wy, "#ff5a4e", 24, 4);
         announce(t(ev.why === "spikes" ? "trapSpikes" : "trapFall"), true);
+        {
+          const progress = platform.doc().progress;
+          const noteKey = Notes.takeStepNote(progress.notesSeen ??= {}, ev);
+          if (noteKey) { toast(t(noteKey)); platform.persist(); }
+        }
         break;
-      case "gear": sound("gear"); haptic(20); render.burst(wx, wy, "#ffd777", 14, 3); break;
+      case "gear": sound("gear"); haptic(20); render.burst(wx, wy, ev.secret ? "#9affd0" : "#ffd777", ev.secret ? 30 : 14, ev.secret ? 4 : 3); break;
       case "checkpoint": sound("checkpoint"); announce(t("checkpointReached")); break;
       case "spring": sound("spring"); render.kickShake(0.2); break;
       case "reveal": sound("reveal"); announce(t("trickShimmer")); break;
@@ -109,6 +137,10 @@ export class Session {
     const target = this.undoStack.length > 4 ? this.undoStack[this.undoStack.length - 4] : this.undoStack[0];
     if (!target) return;
     this.state = R.deserialize(target);
+    if (this.state.tick < this.traceStart) {
+      this.trace = Ghost.encodePose(this.state.player);
+      this.traceStart = this.state.tick;
+    } else this.trace = Ghost.sliceTrace(this.trace, this.state.tick - this.traceStart + 1);
     this.undoStack.length = Math.max(0, this.undoStack.length - 4);
     sound("ui");
     announce(t("undone"));
@@ -204,6 +236,7 @@ function firstFocus(o: Overlay): string | null {
   }
 }
 export function daily(): Level { return C.dailyLevel(new Date(platform.nowMs())); }
+export function tower(): Level { return C.towerLevel(new Date(platform.nowMs())); }
 
 // ------------------------------------------------------------------ game flow
 export function startLevel(level: Level, mode: Mode, opts: Record<string, unknown> = {}): void {
@@ -247,6 +280,7 @@ function persistSnapshot(): void {
   platform.doc().snapshot = {
     levelId: s.level.id, mode: s.mode, state: R.serialize(s.state), savedAt: platform.nowMs(),
     commands: JSON.parse(JSON.stringify(s.commands)), hashes: JSON.parse(JSON.stringify(s.hashes)), startedAt: s.startedAt, opts: s.opts,
+    trace: s.trace, traceStart: s.traceStart,
   };
   platform.persist();
 }
@@ -274,9 +308,11 @@ export function resumeSnapshot(): void {
   const snap = platform.doc().snapshot;
   if (!snap) return;
   try {
-    const level = levelById(snap.levelId);
+    const state = R.deserialize(snap.state);
+    const level = { ...levelById(snap.levelId), moveLimit: state.moveLimit, timeLimit: state.timeLimit };
     const sess = new Session(level, snap.mode as Mode, snap.opts || {});
-    sess.state = R.deserialize(snap.state);
+    sess.state = state;
+    sess.restoreTrace(snap);
     sess.commands = snap.commands as Session["commands"];
     sess.hashes = snap.hashes as Session["hashes"];
     if (snap.startedAt) sess.startedAt = snap.startedAt;
@@ -335,9 +371,13 @@ function showResults(): void {
   const s = app.session!;
   const r = s.result!;
   app.flow = "results";
+  if (r.won && s.traceStart + Ghost.traceLength(s.trace) === s.state.tick + 1) {
+    const doc = platform.doc();
+    doc.ghosts = Ghost.mergeGhosts(doc.ghosts, { [s.ghostKey]: { start: s.traceStart, frames: s.trace, at: platform.nowMs() } });
+  }
   announce(t(r.won ? "announceWon" : "announceLost", { n: r.breakdown.total }), true);
   s.newly = updateProgress(s);
-  for (let i = 0; i < s.newly.length; i++) sound("achievement");
+  if (s.newly.length) sound("achievement");
   if (s.ranked && r.won) {
     const signed = platform.signedIn();
     SaveModel.addLocalScore(platform.doc(), s.mode, { name: platform.signedIn() ? platform.displayName() : (platform.doc().name || "Guest"), score: r.breakdown.total, levelId: s.level.id, at: new Date(platform.nowMs()).toISOString(), won: true });
@@ -364,6 +404,7 @@ function updateProgress(s: Session): string[] {
   if (r.won) {
     p.clears++;
     unlock("first-clear");
+    if (s.ranked || s.mode === "learn") for (const key of C.badgesFor(s.level)) unlock(key);
     if (p.clears >= 100) unlock("centurion");
     if (s.mode === "journey") {
       const i = String(s.level.index);
@@ -373,7 +414,11 @@ function updateProgress(s: Session): string[] {
       if (s.level.index === C.JOURNEY_COUNT - 1) unlock("tower-top");
     }
     if (s.mode === "learn") p.stars[s.level.id] = r.breakdown.total;
-    if (s.mode === "daily") {
+    if (s.mode === "daily" && s.level.tower) {
+      const key = s.level.dailyKey!;
+      const prev = p.bestTower[key];
+      if (prev === undefined || r.breakdown.total > prev) p.bestTower[key] = r.breakdown.total;
+    } else if (s.mode === "daily") {
       const key = s.level.dailyKey!;
       const prev = p.bestDaily[key];
       if (prev === undefined || r.breakdown.total > prev) p.bestDaily[key] = r.breakdown.total;
@@ -505,7 +550,8 @@ onRender(__l10nRender(() => {
   // queued after this frame's presses (later), so they act on this frame's scene
   afterRender(() => {
     const f = frame();
-    render.update(app.session ? app.session.state : null, frameDt, f.width, f.height, touchControlsVisible());
+    const s = app.session;
+    render.update(s?.state ?? null, s?.ghostPose() ?? null, frameDt, f.width, f.height, touchControlsVisible());
     flushAnnouncements();
   });
 }));

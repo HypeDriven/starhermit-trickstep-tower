@@ -31,7 +31,8 @@ import {
   type Material, type Object3D, type Texture,
 } from "starhermit:scene";
 import { OffscreenCanvas, type OffscreenCanvasRenderingContext2D } from "starhermit:canvas";
-import { C, R, type Level, type State, type Theme } from "./game.ts";
+import { C, R, type GhostPose, type Level, type State, type Theme } from "./game.ts";
+import { options as gameOptions } from "./platform.ts";
 import { particleBudget, type Look } from "./quality.ts";
 
 type Ctx = OffscreenCanvasRenderingContext2D;
@@ -73,10 +74,13 @@ let vanishMeshes: { mesh: Mesh; index: number }[] = [];
 let fakeMeshes = new Map<number, Mesh>();
 let moverMeshes: Mesh[] = [];
 let gearMeshes: Mesh[] = [];
+let beltArrows: Mesh[] = [];
+let figures: Group[] = [];
 let envGears: Mesh[] = [];
 let clockHands: Mesh[] = [];
 let shafts: Mesh[] = [];
 let playerGroup: Group | null = null;
+let ghostGroup: Group | null = null;
 let playerRig: Group | null = null;
 let playerWindup: Mesh | null = null;
 let playerMarker: Mesh | null = null;
@@ -257,8 +261,9 @@ function clearLevel(): void {
   levelGroup = new Group();
   envGroup = new Group();
   scene.add(levelGroup, envGroup);
-  vanishMeshes = []; fakeMeshes = new Map(); moverMeshes = []; gearMeshes = []; envGears = []; clockHands = []; shafts = [];
+  vanishMeshes = []; fakeMeshes = new Map(); moverMeshes = []; gearMeshes = []; beltArrows = []; figures = []; envGears = []; clockHands = []; shafts = [];
   dust = null; particles = null; exitGlow = null;
+  ghostGroup = null;
 }
 
 /** render.js loadLevel: the level's tiles, environment, climber and particles, framed. */
@@ -467,6 +472,10 @@ function buildTiles(l: Level, detailed: boolean): void {
   const gearGeo = track(new TorusGeometry(0.3, 0.11, seg(detailed ? 12 : 8, 6), seg(detailed ? 24 : 14, 10)));
   const springGeo = track(new CylinderGeometry(0.32, 0.4, 0.3, seg(detailed ? 16 : 10, 8)));
   const poleGeo = track(new CylinderGeometry(0.04, 0.04, 1.2, 6));
+  const arrowGeo = track(new ConeGeometry(0.4, 0.8, 3));
+  const figureBody = track(new CylinderGeometry(0.2, 0.28, 0.76, seg(detailed ? 14 : 8, 6)));
+  const figureHead = track(new SphereGeometry(0.17, seg(detailed ? 14 : 8, 6), seg(detailed ? 10 : 6, 4)));
+  const figureKey = track(new BoxGeometry(0.06, 0.3, 0.06));
   const stone = detailed ? stoneTextures() : null;
   const plate = detailed ? brassTextures() : null;
   const solidOpts: MatP = stone ? { map: stone.map, bumpMap: stone.bump, bumpScale: 0.6, roughnessMap: stone.bump, roughness: 0.95, metalness: 0.35 } : {};
@@ -485,6 +494,11 @@ function buildTiles(l: Level, detailed: boolean): void {
     checkpoint: mat(0x88ffcc, { emissive: 0x88ffcc, emissiveIntensity: 0.7 }),
     mover: phys(theme.brass, { roughness: 0.3, metalness: 0.95, emissive: theme.brass, emissiveIntensity: 0.12, clearcoat: 0.7 }),
     frame: phys(theme.brass, { roughness: 0.32, metalness: 0.95 }),
+    belt: mat(new Color(theme.brass).multiplyScalar(0.55), { roughness: 0.45, metalness: 0.8, emissive: theme.accent, emissiveIntensity: 0.18 }),
+    arrow: mat(theme.accent, { emissive: theme.accent, emissiveIntensity: 0.9 }),
+    ice: mat(0xbfe8ff, { transparent: true, opacity: 0.78, roughness: 0.08, metalness: 0.1, emissive: 0x7fc8ff, emissiveIntensity: 0.25 }),
+    secret: phys(0x9affd0, { roughness: 0.2, metalness: 1, emissive: 0x2a9a70, emissiveIntensity: 1, clearcoat: 1 }),
+    figure: phys(new Color(theme.brass).multiplyScalar(0.7), { roughness: 0.4, metalness: 0.9, clearcoat: 0.4 }),
   };
   for (const m of Object.values(mats)) track(m);
   const cells: Record<"solid" | "brass", [number, number][]> = { solid: [], brass: [] };
@@ -512,8 +526,39 @@ function buildTiles(l: Level, detailed: boolean): void {
         const m2 = new Mesh(spikeGeo, mats.spike);
         m2.position.set(wx + 0.3, wy - 0.82, 0.1); m2.scale.setScalar(0.7);
         g.add(m2);
-      } else if (ch === "*") {
-        const m = new Mesh(gearGeo, mats.gear);
+      } else if (ch === ">" || ch === "<") {
+        const m = new Mesh(blockGeo, mats.belt);
+        m.position.set(wx, wy - 0.5, 0);
+        m.castShadow = true; m.receiveShadow = true;
+        g.add(m);
+        const a = new Mesh(arrowGeo, mats.arrow);
+        a.rotation.z = ch === ">" ? -Math.PI / 2 : Math.PI / 2;
+        a.scale.set(0.5, 0.5, 0.3);
+        a.position.set(wx, wy + 0.04, 0.45);
+        a.userData.dir = ch === ">" ? 1 : -1; a.userData.baseX = wx;
+        g.add(a);
+        beltArrows.push(a);
+      } else if (ch === "i") {
+        const m = new Mesh(blockGeo, mats.ice);
+        m.position.set(wx, wy - 0.5, 0);
+        m.receiveShadow = true;
+        g.add(m);
+      } else if (ch === "f") {
+        const fg = new Group();
+        const body = new Mesh(figureBody, mats.figure);
+        body.position.y = 0.38;
+        const head = new Mesh(figureHead, mats.figure);
+        head.position.y = 0.86;
+        const key = new Mesh(figureKey, mats.arrow);
+        key.position.set(0.0, 0.5, 0.26);
+        fg.add(body, head, key);
+        fg.position.set(wx, wy - 1, -0.1);
+        fg.userData.phase = x * 1.3;
+        fg.traverse((o) => { o.castShadow = true; });
+        g.add(fg);
+        figures.push(fg);
+      } else if (ch === "*" || ch === "$") {
+        const m = new Mesh(gearGeo, ch === "$" ? mats.secret : mats.gear);
         m.position.set(wx, wy - 0.5, 0);
         m.castShadow = true;
         m.userData.baseY = wy - 0.5;
@@ -579,6 +624,43 @@ function buildTiles(l: Level, detailed: boolean): void {
   }
 }
 
+/** The climber's earned look (scarf, cap, crown, halo), on the rig. */
+function addLook(rig: Group, id: string, detailed: boolean): void {
+  const gold = track(phys(0xffd777, { roughness: 0.25, metalness: 1, emissive: 0x664400, emissiveIntensity: 0.5, clearcoat: 0.8 }));
+  const red = track(mat(0xd2493b, { roughness: 0.7, metalness: 0.05 }));
+  const seg2 = (hi: number, lo: number): number => (detailed ? hi : lo);
+  if (id === "scarf") {
+    const band = new Mesh(track(new TorusGeometry(PLAYER_W * 0.32, 0.07, 6, seg2(16, 10))), red);
+    band.rotation.x = Math.PI / 2;
+    band.position.y = PLAYER_H * 0.74;
+    const tail = new Mesh(track(new BoxGeometry(0.1, 0.34, 0.05)), red);
+    tail.position.set(-PLAYER_W * 0.32, PLAYER_H * 0.6, -0.1);
+    tail.rotation.z = 0.25;
+    rig.add(band, tail);
+  } else if (id === "cap") {
+    const dome = new Mesh(track(new SphereGeometry(PLAYER_W * 0.33, seg2(16, 8), seg2(8, 5), 0, Math.PI * 2, 0, Math.PI / 2)), red);
+    dome.position.y = PLAYER_H * 0.97;
+    const brim = new Mesh(track(new BoxGeometry(0.3, 0.04, 0.2)), red);
+    brim.position.set(0.14, PLAYER_H * 0.98, 0.05);
+    rig.add(dome, brim);
+  } else if (id === "crown") {
+    const ring = new Mesh(track(new CylinderGeometry(PLAYER_W * 0.3, PLAYER_W * 0.3, 0.1, seg2(14, 8), 1, true)), gold);
+    ring.position.y = PLAYER_H * 1.02;
+    rig.add(ring);
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      const tip = new Mesh(track(new ConeGeometry(0.05, 0.14, 4)), gold);
+      tip.position.set(Math.cos(a) * PLAYER_W * 0.3, PLAYER_H * 1.1, Math.sin(a) * PLAYER_W * 0.3);
+      rig.add(tip);
+    }
+  } else if (id === "halo") {
+    const halo = new Mesh(track(new TorusGeometry(PLAYER_W * 0.34, 0.035, 6, seg2(24, 12))), track(new MeshBasicMaterial({ color: 0xfff0a0 })));
+    halo.rotation.x = Math.PI / 2;
+    halo.position.y = PLAYER_H * 1.18;
+    rig.add(halo);
+  }
+}
+
 function buildPlayer(): void {
   const grp = new Group();
   const rig = new Group(); // the cosmetic idle bob lives here, never on grp
@@ -604,6 +686,7 @@ function buildPlayer(): void {
       rig.add(e);
     }
   }
+  addLook(rig, gameOptions.climberLook, detailed);
   grp.add(rig);
   playerGroup = grp; playerRig = rig; playerWindup = windup;
   levelGroup!.add(grp);
@@ -728,7 +811,26 @@ const toWorld = (x: number, y: number): [number, number] => [x - levelW / 2, lev
 /** World point of a rules position (for bursts). */
 export function worldOf(x: number, y: number): [number, number] { return toWorld(x, y); }
 
-export function update(state: State | null, dt: number, w: number, h: number, isCoarse: boolean): void {
+function drawGhost(pose: GhostPose | null): void {
+  if (!pose) { if (ghostGroup) ghostGroup.visible = false; return; }
+  if (!ghostGroup && levelGroup) {
+    const tint = track(new MeshBasicMaterial({ color: 0xa4f1ff, transparent: true, opacity: 0.36, depthWrite: false }));
+    const body = new Mesh(track(new BoxGeometry(PLAYER_W, PLAYER_H * 0.72, 0.44)), tint);
+    body.position.y = PLAYER_H * 0.36;
+    const head = new Mesh(track(new BoxGeometry(PLAYER_W * 0.7, PLAYER_H * 0.26, 0.4)), tint);
+    head.position.set(PLAYER_W * 0.065, PLAYER_H * 0.86, 0);
+    ghostGroup = new Group();
+    ghostGroup.add(body, head);
+    levelGroup.add(ghostGroup);
+  }
+  if (!ghostGroup) return;
+  const [wx, wy] = toWorld(pose.x, pose.y + PLAYER_H);
+  ghostGroup.position.set(wx, wy, -0.28);
+  ghostGroup.scale.set(pose.face, pose.onGround ? 1 : 1.08, 1);
+  ghostGroup.visible = true;
+}
+
+export function update(state: State | null, ghost: GhostPose | null, dt: number, w: number, h: number, isCoarse: boolean): void {
   dt = Math.min(0.1, dt);
   coarse = isCoarse;
   if (w > 0 && h > 0 && Math.abs(w / h - aspect) > 1e-4) {
@@ -740,6 +842,7 @@ export function update(state: State | null, dt: number, w: number, h: number, is
   time += dt;
   const moving = !reducedMotion;
   const animated = moving && !!look?.animated;
+  drawGhost(ghost);
   if (state && playerGroup) {
     const [wx, wy] = toWorld(state.player.x, state.player.y + PLAYER_H);
     playerGroup.position.set(wx, wy, 0);
@@ -778,6 +881,10 @@ export function update(state: State | null, dt: number, w: number, h: number, is
       m.rotation.z += dt * 2;
       if (moving) m.position.y = (m.userData.baseY as number) + 0.06 * Math.sin(time * 2.2 + (m.userData.phase as number));
     });
+    if (moving) {
+      for (const a of beltArrows) a.position.x = (a.userData.baseX as number) + (a.userData.dir as number) * (((time * 0.6) % 1) - 0.5) * 0.7;
+      for (const f of figures) f.rotation.y = 0.35 * Math.sin(time * 0.8 + (f.userData.phase as number));
+    }
     if (exitGlow) (exitGlow.material as MeshStandardMaterial).emissiveIntensity = 1.2 + 0.4 * Math.sin(time * 2.4);
   }
   if (animated) {

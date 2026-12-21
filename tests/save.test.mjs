@@ -3,6 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as S from '../src/save.js';
+import { appendPose, encodePose, poseAt, routeKey, sliceTrace, traceLength } from '../src/ghost.js';
 
 test('normalize fills defaults and drops junk', () => {
   const d = S.normalize({ progress: { stars: { 0: 900 }, clears: 'x' }, snapshot: { levelId: 3 }, boards: { daily: [{ score: 'no' }, { name: 'A', score: 5 }] } });
@@ -11,6 +12,37 @@ test('normalize fills defaults and drops junk', () => {
   assert.equal(d.snapshot, null);
   assert.deepEqual(d.boards.daily.map((e) => e.score), [5]);
   assert.deepEqual(S.normalize(null), S.defaultSave());
+});
+
+test('climb ghosts index by tick across pause and discard the undone path', () => {
+  const spawn = { x: 3.5, y: 7.25, face: 1, onGround: true };
+  const leap = { x: 4, y: 6.5, face: 1, onGround: false };
+  const other = { x: 3, y: 6.25, face: -1, onGround: false };
+  const frames = appendPose(appendPose(encodePose(spawn), leap), leap);
+  assert.equal(traceLength(frames), 3);
+  const rewound = appendPose(sliceTrace(frames, 1), other);
+  const saved = S.normalize({ snapshot: { levelId: 'journey-0', state: '{}', savedAt: 10, traceStart: 8, trace: rewound } });
+  const route = { start: saved.snapshot.traceStart, frames: saved.snapshot.trace };
+  assert.equal(poseAt(route, 7), null);
+  assert.deepEqual(poseAt(route, 8), spawn);
+  assert.deepEqual(poseAt(route, 9), other);
+  assert.equal(poseAt(route, 10), null);
+});
+
+test('climb ghost saves merge the latest trace per floor and rules', () => {
+  const level = { id: 'practice-0', seed: 42, ascii: 'S.E\n###' };
+  const key = routeKey(level, 'practice');
+  const strict = routeKey({ ...level, moveLimit: 12 }, 'practice');
+  assert.notEqual(key, strict);
+  assert.notEqual(key, routeKey({ ...level, seed: 43 }, 'practice'));
+  const frames = encodePose({ x: 1, y: 2, face: 1, onGround: false });
+  const old = { start: 0, frames, at: 10 };
+  const latest = { start: 1, frames, at: 20 };
+  const a = { ghosts: { [key]: old, [strict]: old, 'bad': latest } };
+  const b = { ghosts: { [key]: latest } };
+  assert.deepEqual(S.mergeSaves(a, b).ghosts, { [key]: latest, [strict]: old });
+  assert.deepEqual(S.mergeSaves(a, b).ghosts, S.mergeSaves(b, a).ghosts);
+  assert.deepEqual(S.pickOptions({ climbGhost: false }), { climbGhost: false });
 });
 
 test('two devices merge: best stars, earliest unlock, later streak, newer snapshot, union of boards', () => {

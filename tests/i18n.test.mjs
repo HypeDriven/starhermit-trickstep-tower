@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { TUTORIALS, JOURNEY_COUNT, journeyStage, CHALLENGES, challengeLevel, dailyLevel } from '../src/content.js';
+import { TUTORIALS, JOURNEY_COUNT, journeyStage, CHALLENGES, challengeLevel, dailyLevel, towerLevel } from '../src/content.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const STRINGS = JSON.parse(fs.readFileSync(path.join(ROOT, 'assets/strings.json'), 'utf8'));
@@ -36,10 +36,12 @@ test('every t(key) used by the client exists in en-US', () => {
   assert.ok(used.size > 100, 'scanned the engine client');
   // Keys built at runtime.
   for (const b of ['Music', 'Effects', 'Ambience', 'Voice']) used.add('bus' + b);
-  for (const k of ['Goal', 'Move', 'Jump', 'Trick', 'Vanish', 'Hazards', 'Gears', 'Score', 'Pause']) { used.add('rule' + k); used.add('rule' + k + 'Text'); }
-  for (const k of ['modeLearn', 'modeJourney', 'modeDaily', 'modePractice', 'modeChallenge', 'modeScores']) for (const s of ['', 'Desc', 'Meta']) used.add(k + s);
+  for (const k of ['Goal', 'Move', 'Jump', 'Trick', 'Vanish', 'Floor', 'Hazards', 'Gears', 'Score', 'Pause']) { used.add('rule' + k); used.add('rule' + k + 'Text'); }
+  for (const k of ['modeLearn', 'modeJourney', 'modeDaily', 'modeTower', 'modePractice', 'modeChallenge', 'modeScores']) for (const s of ['', 'Desc', 'Meta']) used.add(k + s);
   for (const k of ['achFirstClear', 'achGearMaster', 'achStreak3', 'achTowerTop', 'achCenturion']) { used.add(k); used.add(k + 'Desc'); }
   for (const k of ['Jump', 'Land', 'Gear', 'Death', 'Checkpoint', 'Spring', 'Win', 'Fail', 'Invalid', 'Reveal', 'Countdown', 'Go', 'Achievement']) used.add('cap' + k);
+  for (const k of ['badgesTitle', 'badgesCount', 'badgeTrap', 'badgeExit', 'badgeTower', 'badgeUnlocked', 'trapSpring', 'trapMover', 'trapSpike', 'trapBelt', 'trapIce', 'trapStair', 'trapFigure',
+    'lookTitle', 'lookPlain', 'lookScarf', 'lookCap', 'lookCrown', 'lookHalo', 'lookLocked', 'towerBtn', 'lvlTower', 'chLongfall', 'chLongfallDesc', 'chIce', 'chIceDesc']) used.add(k);
   for (const k of ['syncSynced', 'syncSaving', 'syncOffline', 'syncError', 'reasonExit', 'reasonMoveLimit', 'reasonTimeLimit',
     'boardDaily', 'boardJourney', 'boardChallenge', 'palDefault', 'palDeuteranopia', 'palProtanopia', 'palTritanopia', 'palMono',
     'reducedMotion', 'highContrast', 'largeText', 'leftHanded', 'haptics', 'savedLocalCasual', 'unrankedNoSubmit']) used.add(k);
@@ -53,7 +55,7 @@ test('content names follow the language for every level', async () => {
   const i18n = createLang((key, vars) => String(dict[key] ?? EN[key] ?? key).replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] != null ? String(vars[k]) : m)));
   const apply = (loc) => { dict = STRINGS[loc]; };
   const levels = [...TUTORIALS, ...Array.from({ length: JOURNEY_COUNT }, (_, i) => journeyStage(i)),
-    ...CHALLENGES.map(c => challengeLevel(c.id)), dailyLevel(new Date(Date.UTC(2026, 9, 17)))];
+    ...CHALLENGES.map(c => challengeLevel(c.id)), dailyLevel(new Date(Date.UTC(2026, 9, 17))), towerLevel(new Date(Date.UTC(2026, 9, 17)))];
   apply('en-US');
   const english = levels.map(lv => i18n.levelName(lv));
   assert.deepEqual(english.slice(0, TUTORIALS.length), TUTORIALS.map(lv => lv.name), 'English names match the authored ones');

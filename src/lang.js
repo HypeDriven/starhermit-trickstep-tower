@@ -13,12 +13,14 @@ function stageNameKey(name) {
 }
 const LESSON_IDS = ['learn-move', 'learn-jump', 'learn-gears', 'learn-vanish', 'learn-fake'];
 
-const CHALLENGE_KEYS = { 'chal-steps': 'chSteps', 'chal-clock': 'chClock', 'chal-ghost': 'chGhost', 'chal-toll': 'chToll' };
+const CHALLENGE_KEYS = { 'chal-steps': 'chSteps', 'chal-clock': 'chClock', 'chal-ghost': 'chGhost', 'chal-toll': 'chToll', 'chal-longfall': 'chLongfall', 'chal-ice': 'chIce' };
 export function challengeKey(id) {
   if (!id) return null;
   for (const k of Object.keys(CHALLENGE_KEYS)) if (String(id).startsWith(k)) return CHALLENGE_KEYS[k];
   return null;
 }
+const ROMAN = ['', 'I', 'II', 'III', 'IV'];
+function romanOf(id) { const m = /-(\d)$/.exec(String(id || '')); return m ? ROMAN[+m[1]] || m[1] : ''; }
 /** The content-name functions over a translator t(key, vars). */
 export function createLang(t) {
   /** Display name of a level, built from its id/kind so it follows the language. */
@@ -29,9 +31,10 @@ export function createLang(t) {
     const ln = LESSON_IDS.indexOf(level.id) + 1;
     if (ln > 0) return t('lvlLesson', { n: ln, name: t('les' + ln) });
     if ((m = /^Daily Challenge — (.+)$/.exec(name))) return t('lvlDaily', { key: m[1] });
+    if ((m = /^Daily Tower — (.+)$/.exec(name))) return t('lvlTower', { key: m[1] });
     if ((m = /^Challenge: (.+)$/.exec(name))) {
       const ch = challengeKey(level.challengeId || level.id);
-      return t('lvlChallenge', { name: ch ? t(ch) : m[1] });
+      return t('lvlChallenge', { name: ch ? t(ch, { n: romanOf(level.challengeId || level.id) }) : m[1] });
     }
     if ((m = /^Mastery: (.+)$/.exec(name))) {
       const k = stageNameKey(m[1]);
@@ -47,7 +50,7 @@ export function createLang(t) {
   /** Localized challenge {name, desc} for a CHALLENGES entry. */
   function challengeText(c) {
     const k = challengeKey(c && c.id);
-    return k ? { name: t(k), desc: t(k + 'Desc') } : { name: c.name, desc: c.desc };
+    return k ? { name: t(k, { n: romanOf(c.id) }), desc: t(k + 'Desc') } : { name: c.name, desc: c.desc };
   }
   /** Localized lesson {name, text} for a tutorial level (falls back to the authored English). */
   function lessonText(level) {

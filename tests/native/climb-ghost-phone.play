@@ -1,0 +1,32 @@
+# Two simultaneous touches press Right and Jump through the first floor.
+# viewport 390x844@3
+until 600 Trickstep Tower
+frames 30
+touch ▶ Play
+until 300 Choose a Mode
+frames 10
+touch =Journey: Play (recommended)
+until 300 Journey — Forty Floors
+frames 10
+touch =Stage 1
+until 400 GO
+frames 30
+save climb-ghost-first-start
+repeat 1200 until Floor Cleared
+pinch 228 799 216 216 16
+end
+until 120 Floor Cleared
+frames 12
+save climb-ghost-cleared
+touch =Replay level
+until 400 GO
+expect Climb ghost
+frames 52
+save climb-ghost-racing
+touch =Pause (Esc)
+until 120 Paused
+frames 12
+touch =Resume
+until 120 Climb ghost
+frames 10
+save climb-ghost-resumed

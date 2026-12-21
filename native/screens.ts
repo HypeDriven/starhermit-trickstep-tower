@@ -34,7 +34,7 @@ import { L, pt, t } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import { token } from "./style.ts";
 import {
-  ACHIEVEMENTS, app, backAuto, computeMaxUnlocked, daily, fresh, invite, keysFor, later, lbText, leaveToTitle, menu, nextAction,
+  ACHIEVEMENTS, app, backAuto, computeMaxUnlocked, daily, tower, fresh, invite, keysFor, later, lbText, leaveToTitle, menu, nextAction,
   open, pauseGame, resumeGame, resumeSnapshot, retryLevel, showLeaderboards, showTitle, signIn, sound, startLevel, startPractice, toast,
 } from "./main.ts";
 
@@ -119,8 +119,9 @@ function hud(L0: Layout): void {
   // objective + lesson
   const objective = t("hudObjective", { name: L.levelName(s.level) });
   const lesson = s.level.lesson ? L.lessonText(s.level).text : "";
+  const ghost = s.ghostPose() ? t("climbGhost") : "";
   const objCap = Math.min(inner - 2 * padX - 2, 560);
-  const objW = Math.min(objCap, Math.max(textWidth(objective, "hud-obj"), lesson ? Math.min(objCap, textWidth(lesson, "hud-lesson")) : 0) + 1);
+  const objW = Math.min(objCap, Math.max(textWidth(objective, "hud-obj"), textWidth(lesson || ghost, "hud-lesson")) + 1);
   // stats: reserved widths (score 4 digits, deaths 2, time 999.9s), a counting-down limit keeps its first width
   const gears = st.gears.filter(Boolean).length;
   const dw = (n: number): number => textWidth("0".repeat(n), v);
@@ -156,6 +157,7 @@ function hud(L0: Layout): void {
       id: "hud-objective", w: objW + 2 * padX + 2, build: (w) => ui.column("hud-objective", () => {
         para(objective, w - 2 * padX - 2, "hud-obj", "hud-objective-text");
         if (lesson) para(lesson, w - 2 * padX - 2, "hud-lesson", "hud-lesson");
+        if (ghost) para(ghost, w - 2 * padX - 2, "hud-lesson", "hud-ghost");
       }, { style: gs, width: w, spacing: 2 }),
     },
     {
@@ -289,6 +291,7 @@ function titlePanel(w: number): void {
   ui.row("play-row", () => { button({ id: "btn-play", text: t("playBig"), style: "btn-big", act: () => menu("modes") }); }, { width: w, justify: "center" });
   flow("title-row1", [
     { id: "btn-daily", text: t("dailyBtn", { key: d.dailyKey! }), act: () => startLevel(d, "daily") },
+    { id: "btn-tower", text: t("towerBtn"), act: () => startLevel(tower(), "daily") },
     { id: "btn-journey", text: t("journeyBtn", { n: done }), act: () => menu("journey") },
     { id: "btn-settings", text: t("settings"), act: () => { app.returnTo = "title"; menu("settings"); } },
   ], w);
@@ -312,6 +315,7 @@ function levelFor(id: string): ReturnType<typeof C.journeyStage> {
   if (id.startsWith("practice-")) return { ...C.journeyStage(parseInt(id.slice(9), 10)), id };
   if (id.startsWith("daily-")) return C.dailyLevel(new Date(id.slice(6) + "T00:00:00Z"));
   if (id.startsWith("chal-")) return C.challengeLevel(id);
+  if (id.startsWith("tower-")) return C.towerLevel(new Date(id.slice(6) + "T00:00:00Z"));
   return C.TUTORIALS.find((x) => x.id === id) ?? C.journeyStage(0);
 }
 
@@ -332,6 +336,7 @@ function modesPanel(w: number, L0: Layout): void {
     ["learn", "modeLearn", () => menu("learn"), false],
     ["journey", "modeJourney", () => menu("journey"), true],
     ["daily", "modeDaily", () => startLevel(d, "daily"), false],
+    ["tower", "modeTower", () => startLevel(tower(), "daily"), false],
     ["practice", "modePractice", () => menu("practice"), false],
     ["challenge", "modeChallenge", () => menu("challenges"), false],
     ["scores", "modeScores", () => void showLeaderboards(), false],
@@ -463,6 +468,15 @@ function settingsPanel(w: number): void {
   para(t("display"), w, "h3", "set-display-h");
   const PAL = ["palDefault", "palDeuteranopia", "palProtanopia", "palTritanopia", "palMono"];
   selectRow("opt-palette", t("palette"), Math.max(0, SaveModel.PALETTES.indexOf(o.palette)), PAL.map((k) => t(k)), w, (i) => platform.setOption("palette", SaveModel.PALETTES[i]!));
+  const looks = C.unlockedLooks(platform.doc().progress.achievements);
+  const nb = C.badgeCount(platform.doc().progress.achievements);
+  const lookName = (id: string): string => t("look" + id[0]!.toUpperCase() + id.slice(1));
+  selectRow("opt-look", t("lookTitle"), Math.max(0, SaveModel.LOOKS.indexOf(o.climberLook)), SaveModel.LOOKS.map((id) => looks.includes(id) ? lookName(id) : t("lookLocked", { name: lookName(id), n: C.LOOKS.find((l) => l.id === id)!.at })), w, (i) => {
+    const id = SaveModel.LOOKS[i]!;
+    if (looks.includes(id)) platform.setOption("climberLook", id);
+    else toast(t("lookLocked", { name: lookName(id), n: C.LOOKS.find((l) => l.id === id)!.at }) + ` · ${nb}`);
+  });
+  toggleRow("opt-ghost", t("climbGhost"), o.climbGhost, w, (v) => platform.setOption("climbGhost", v));
   para(t("a11y"), w, "h3", "set-a11y-h");
   toggleRow("opt-left", t("leftHanded"), o.leftHanded, w, (v) => platform.setOption("leftHanded", v));
   toggleRow("opt-haptics", t("haptics"), o.haptics, w, (v) => platform.setOption("haptics", v));
@@ -502,12 +516,28 @@ function profilePanel(w: number): void {
       para(`${got ? "★ " : "☆ "}${t(a.name)} — ${t(a.name + "Desc")}${got ? ` (${String(got).slice(0, 10)})` : ""}`, w, got ? "got" : "text", `ach-${a.key}`);
     }
   }, { spacing: 4, width: w });
+  const keys = C.badgeKeys();
+  const nGot = C.badgeCount(p.achievements);
+  para(`${t("badgesTitle")} — ${t("badgesCount", { n: nGot, total: keys.length })}`, w, "h3", "badge-h");
+  ui.column("badges", () => {
+    for (const k of keys) {
+      const got = p.achievements[k];
+      para(`${got ? "★ " : "☆ "}${badgeText(k)}`, w, got ? "got" : "text", `badge-${k.slice(6)}`);
+    }
+  }, { spacing: 4, width: w });
   back(w, showTitle);
+}
+export function badgeText(key: string): string {
+  if (key === "badge-tower") return t("badgeTower");
+  if (key.startsWith("badge-exit-")) return t("badgeExit", { n: key.slice(11) });
+  const trap = key.slice(11);
+  const names: Record<string, string> = { vanish: "ruleVanish", fake: "ruleTrick", spring: "trapSpring", movers: "trapMover", spikes: "trapSpike", belt: "trapBelt", ice: "trapIce", stair: "trapStair", figure: "trapFigure" };
+  return t("badgeTrap", { trap: t(names[trap] ?? "ruleTrick") });
 }
 function helpPanel(w: number, L0: Layout): void {
   heading(t("helpRules"), t("helpDesc"), w);
   const keys = { left: keysFor("left"), right: keysFor("right"), jump: keysFor("jump"), pause: keysFor("pause"), retry: keysFor("retry"), camera: keysFor("camera"), undo: keysFor("undo") };
-  const list = ["Goal", "Move", "Jump", "Trick", "Vanish", "Hazards", "Gears", "Score", "Pause"];
+  const list = ["Goal", "Move", "Jump", "Trick", "Vanish", "Floor", "Hazards", "Gears", "Score", "Pause"];
   grid("help-cards", list.length, w, L0.portrait ? 1000 : 220, null, (i, cw) => {
     const k = list[i]!;
     ui.column(`help-${k}`, () => {
@@ -547,6 +577,7 @@ function resultsPanel(w: number): void {
   for (const key of s.newly) {
     const a = ACHIEVEMENTS.find((x) => x.key === key);
     if (a) para(t("achievementUnlocked", { name: t(a.name) }), w, "ach-pop", `ach-pop-${key}`);
+    else if (key.startsWith("badge-")) para(t("badgeUnlocked", { name: badgeText(key) }), w, "ach-pop", `ach-pop-${key}`);
   }
   if (s.lb) para(lbText(s.lb), w, "meta", "result-lb");
   flow("results-row", [

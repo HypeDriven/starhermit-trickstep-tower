@@ -52,16 +52,23 @@ export function isFiniteNum(x) {
 //   '-' moving platform (horizontal)   '|' moving platform (vertical)
 //   'o' spring             '*' gear collectible
 //   'C' checkpoint         'E' exit door            'S' spawn
+//   '>' '<' belts (solid; slide whoever stands on them right / left)
+//   'i' ice (solid; the climber keeps momentum on it)
+//   '$' hidden-stair gear (a gear in a side nook)   'f' clockwork figure (scenery)
 //   '.' empty
 export const TILE = {
   EMPTY: 0, SOLID: 1, BRASS: 2, SPIKE: 3, VANISH: 4, FAKE: 5,
   MOVER_H: 6, MOVER_V: 7, SPRING: 8, GEAR: 9, CHECKPOINT: 10, EXIT: 11, SPAWN: 12,
+  BELT_R: 13, BELT_L: 14, ICE: 15, SECRET: 16, FIGURE: 17,
 };
+export const BELT_SPEED = 3; // tiles/s added to a climber standing on a belt
+export const ICE_GRIP = 0.12; // share of the speed change a climber on ice can make per tick
 
 const CHAR_TO_TILE = {
   '.': TILE.EMPTY, '#': TILE.SOLID, 'B': TILE.BRASS, '^': TILE.SPIKE,
   '=': TILE.VANISH, '~': TILE.FAKE, '-': TILE.MOVER_H, '|': TILE.MOVER_V,
   'o': TILE.SPRING, '*': TILE.GEAR, 'C': TILE.CHECKPOINT, 'E': TILE.EXIT, 'S': TILE.SPAWN,
+  '>': TILE.BELT_R, '<': TILE.BELT_L, 'i': TILE.ICE, '$': TILE.SECRET, 'f': TILE.FIGURE,
 };
 
 // Parse an ascii map into a level runtime description.
@@ -82,6 +89,7 @@ export function parseMap(ascii) {
       if (t === undefined) throw new Error('bad tile char: ' + ch);
       tiles[y * w + x] = t;
       if (t === TILE.GEAR) gears.push({ x, y });
+      if (t === TILE.SECRET) gears.push({ x, y, secret: true });
       if (t === TILE.MOVER_H || t === TILE.MOVER_V) movers.push({ x, y, vertical: t === TILE.MOVER_V, idx: movers.length });
       if (t === TILE.CHECKPOINT) checkpoints.push({ x, y });
       if (t === TILE.SPAWN) spawn = { x, y };
@@ -131,6 +139,7 @@ export function createState(levelDef) {
     moveLimit: levelDef.moveLimit || null,
     timeLimit: levelDef.timeLimit || null,
     springTick: -1,
+    longFall: !!levelDef.longFall,
   };
   return state;
 }
@@ -178,6 +187,7 @@ function solidAt(state, tx, ty) {
   if (t === TILE.SOLID || t === TILE.BRASS) return true;
   if (t === TILE.VANISH) return isVanishSolid(state, ty * state.w + tx);
   if (t === TILE.MOVER_H || t === TILE.MOVER_V) return true;
+  if (t === TILE.BELT_R || t === TILE.BELT_L || t === TILE.ICE) return true;
   return false;
 }
 
@@ -202,7 +212,7 @@ export function legalActions(state) {
 }
 
 function respawn(state) {
-  const cp = state.checkpoint;
+  const cp = state.longFall ? null : state.checkpoint; // the long-fall rule: a miss returns to the foot of the tower
   state.player.x = cp ? cp.x : state.spawn.x;
   state.player.y = cp ? cp.y : state.spawn.y;
   state.player.vx = 0;
@@ -215,6 +225,18 @@ function die(state) {
   respawn(state);
 }
 
+// The belt or ice tile the climber stands on (0 in the air).
+function floorUnder(state) {
+  const p = state.player;
+  if (!p.onGround) return 0;
+  const ty = Math.floor(p.y + PLAYER_H + 0.02);
+  for (const tx of [Math.floor(p.x - PLAYER_W / 2 + 0.001), Math.floor(p.x + PLAYER_W / 2 - 0.001)]) {
+    const t = tileAt(state, tx, ty);
+    if (t === TILE.ICE || t === TILE.BELT_R || t === TILE.BELT_L) return t;
+  }
+  return 0;
+}
+
 function applyInput(state, input) {
   if (!input || typeof input !== 'object') { state.invalid++; return; }
   const move = input.move | 0;
@@ -225,7 +247,9 @@ function applyInput(state, input) {
     return;
   }
   if (move !== 0) state.moves++;
-  state.player.vx = move * MOVE_SPEED;
+  const under = floorUnder(state);
+  if (under === TILE.ICE) state.player.vx += (move * MOVE_SPEED - state.player.vx) * ICE_GRIP;
+  else state.player.vx = move * MOVE_SPEED + (under === TILE.BELT_R ? BELT_SPEED : under === TILE.BELT_L ? -BELT_SPEED : 0);
   if (move !== 0) state.player.face = move;
   if (jump) {
     if (state.player.onGround) {
@@ -341,7 +365,7 @@ export function step(state, input) {
     const dx = p.x - (g.x + 0.5), dy = (p.y + PLAYER_H / 2) - (g.y + 0.5);
     if (dx * dx + dy * dy < 0.55) {
       state.gears[i] = true;
-      events.push({ t: 'gear', i });
+      events.push({ t: 'gear', i, secret: !!g.secret });
     }
   }
 

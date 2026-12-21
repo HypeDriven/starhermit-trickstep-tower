@@ -1,0 +1,44 @@
+# Scout badges on the Profile, the climber's look in Settings, the Daily Tower
+# (a tall tower: walk, jump, pause, leave), and the new Help card.
+# viewport 1280x800@1
+until 600 Trickstep Tower
+frames 30
+click =Profile
+until 300 Scout badges
+frames 10
+save tt-badges
+key Escape 1
+until 300 ▶ Play
+frames 10
+click =Settings
+until 300 Climber look
+frames 10
+save tt-look
+key Escape 1
+until 300 ▶ Play
+frames 10
+click =Help & Rules
+until 300 Floor rules
+frames 10
+save tt-help-floor
+key Escape 1
+until 300 ▶ Play
+frames 10
+click =Daily Tower
+until 400 GO
+frames 30
+hold ArrowRight
+frames 40
+release ArrowRight
+key Space 1
+frames 40
+hold ArrowLeft
+frames 30
+release ArrowLeft
+save tt-tower
+key Escape 1
+until 300 Leave level
+frames 10
+click =Leave level
+until 300 ▶ Play
+frames 10

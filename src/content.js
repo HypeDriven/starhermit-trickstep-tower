@@ -28,6 +28,79 @@ function emptyGrid(w, h) {
 }
 function gridAscii(g) { return g.map(r => r.join('')).join('\n'); }
 
+// ---------------------------------------------------------------- floor rules
+
+// Platform runs (rows of '#' at least `min` wide) of a grid, top to bottom.
+function runsOf(g, min) {
+  const runs = [];
+  for (let y = 1; y < g.length - 2; y++) {
+    for (let x = 0; x < g[y].length;) {
+      if (!'#=~'.includes(g[y][x])) { x++; continue; }
+      let e = x;
+      while (e < g[y].length && '#=~'.includes(g[y][e])) e++;
+      if (e - x >= min) runs.push({ y, x0: x, x1: e - 1 });
+      x = e;
+    }
+  }
+  return runs;
+}
+const emptyBox = (g, x0, y0, x1, y1) => {
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (!g[y] || g[y][x] !== '.') return false;
+  return true;
+};
+
+// Later floors add rules on top of the generated layout, drawn from their own
+// seed so every layout that came before them stays as it was:
+// hidden stairs (stage 7+), clockwork figures (stage 10+), belts (stage 25+).
+function decorateStage(g, index, mechanics) {
+  if (index < 6) return;
+  const rng = makeRng(hashString('trickstep-floor-rules-' + index));
+  const w = g[0].length;
+  if (index >= 6 && index % 3 !== 0) { // a hidden stair: a jump that looks useless lands on a side nook, then drops back
+    const runs = runsOf(g, 3);
+    for (const r of runs.filter(() => rng() < 0.8)) {
+      for (const [side, gap] of (rng() < 0.5 ? [[1, 2], [-1, 2], [1, 3], [-1, 3], [1, 4], [-1, 4]] : [[-1, 2], [1, 2], [-1, 3], [1, 3], [-1, 4], [1, 4]])) {
+        const nx = side > 0 ? r.x1 + 1 + gap : r.x0 - gap - 2; // a gap, then a two-tile ledge one step up
+        if (nx < 1 || nx + 1 >= w - 1) continue;
+        const gx0 = side > 0 ? r.x1 + 1 : r.x0 - gap, gx1 = side > 0 ? r.x1 + gap : r.x0 - 1;
+        if (!emptyBox(g, nx, r.y - 4, nx + 1, r.y + 2) || !emptyBox(g, gx0, r.y - 3, gx1, r.y)) continue;
+        g[r.y - 1][nx] = '#'; g[r.y - 1][nx + 1] = '#';
+        g[r.y - 2][nx + (rng() < 0.5 ? 0 : 1)] = '$';
+        mechanics.push('stair');
+        return decorateRest(g, index, mechanics, rng, w);
+      }
+    }
+    return decorateRest(g, index, mechanics, rng, w);
+  }
+  return decorateRest(g, index, mechanics, rng, w);
+}
+function decorateRest(g, index, mechanics, rng, w) {
+  if (index >= 9) { // clockwork figures: one on a real step, one on a trick step
+    const free = (r) => { const xs = []; for (let x = r.x0 + 1; x < r.x1; x++) if (g[r.y - 1][x] === '.') xs.push(x); return xs; };
+    const runs = runsOf(g, 4).filter((r) => free(r).length);
+    const pickX = (r) => { const xs = free(r); return xs[Math.floor(rng() * xs.length)]; };
+    const real = runs[Math.floor(rng() * runs.length)];
+    if (real) { g[real.y - 1][pickX(real)] = 'f'; mechanics.push('figure'); }
+    const rest = runs.filter((r) => r !== real && free(r).length);
+    if (rest.length && index >= 13) {
+      const other = rest[Math.floor(rng() * rest.length)];
+      const fx = pickX(other);
+      g[other.y][fx] = '~'; g[other.y - 1][fx] = 'f';
+    }
+  }
+  if (index >= 25) { // belts: the floor slides the climber while they still only walk and jump
+    const runs = runsOf(g, 3);
+    let n = 0;
+    for (const r of runs) {
+      if (rng() > 0.6 || n >= 3) continue;
+      rng(); const dir = (r.y + n) % 2 ? '>' : '<';
+      for (let x = r.x0 + 1; x < r.x1; x++) if (g[r.y][x] === '#' && g[r.y - 1][x] !== '^' && g[r.y - 1][x] !== 'f') g[r.y][x] = dir;
+      n++;
+    }
+    if (n) mechanics.push('belt');
+  }
+}
+
 // ---------------------------------------------------------------- journey generator
 
 // 40 deterministic journey stages. Difficulty curve introduces one mechanic at
@@ -37,7 +110,7 @@ export const MECHANIC_ORDER = ['move', 'jump', 'gears', 'vanish', 'fake', 'sprin
 export function generateStage(index) {
   const seed = hashString('trickstep-journey-v' + CONTENT_VERSION + '-' + index);
   const rng = makeRng(seed);
-  const w = 26, h = 18;
+  const w = 26, h = index >= 5 ? 24 : 18;
   const g = emptyGrid(w, h);
 
   // The first three stages are authored staircases: guaranteed climbable with
@@ -92,44 +165,74 @@ export function generateStage(index) {
   const mastery = (index % 8) === 7 && index > 0; // periodic mastery stage
   const density = Math.min(1, 0.25 + index / 45);
 
-  // Tower of platforms rising to the exit.
-  const floors = 4 + Math.min(6, Math.floor(index / 5) + 1);
-  let y = h - 2;
-  let px = 2 + Math.floor(rng() * 4);
-  g[y][px] = 'S';
-  // start ledge
-  for (let x = Math.max(1, px - 2); x <= Math.min(w - 2, px + 2); x++) if (g[y][x] === '.') g[y][x] = '#';
+  // Tower of platforms rising to the exit: each floor one row above the last
+  // (a jump rises 1.96 tiles under the discrete physics, so a step is one tile),
+  // set beside it so the climber never bumps a ceiling, alternating sides. tools/solve.mjs proves every stage winnable.
+  const floors = 5 + Math.min(7, Math.floor(index / 4));
+  let y = h - 3;
+  let x0 = 3 + Math.floor(rng() * 4), x1 = x0 + 3;
+  g[y][x0 + 1] = 'S';
+  for (let x = x0; x <= x1; x++) g[y + 1][x] = '#'; // start ledge under the spawn
+  let dir = 1;
   const gearSpots = [];
+  let last = { px: x0, len: 4, y: y + 1 };
+  const floorsList = [{ x0, x1, row: y + 1 }];
+  // a floor at row `row` over columns lo..hi may not cap an earlier floor's jump room (1-3 rows over it)
+  const roomOk = (row, lo, hi) => floorsList.every((f) => {
+    const d = f.row - row;
+    return d < 1 || d > 3 || f.x1 < lo - 1 || f.x0 > hi + 1;
+  });
+  let padFloor = -1;
   for (let f = 1; f < floors; f++) {
-    y -= 2 + Math.floor(rng() * 2);
-    if (y < 2) { y = 2; break; }
-    const len = 3 + Math.floor(rng() * 4);
-    px = Math.max(1, Math.min(w - len - 1, px + Math.floor(rng() * 11) - 5));
-    for (let x = px; x < px + len; x++) g[y][x] = '#';
-    // hazards / mechanics on this floor
+    const len = 3 + Math.floor(rng() * 3);
+    const want = 1 + Math.floor(rng() * 3);
+    let px = -1, rise = 1, padSide = 0;
+    for (const d of [dir, -dir]) {
+      for (let gap = want; gap <= want + 6 && px < 0; gap++) {
+        const cand = d > 0 ? x1 + 1 + gap : x0 - gap - len;
+        if (cand < 1 || cand + len > w - 1) continue;
+        if (roomOk(y, cand, cand + len - 1)) { px = cand; dir = d; }
+      }
+      if (px >= 0) break;
+    }
+    if (px < 0 && index >= 5 && padFloor !== f - 1 && x1 - x0 >= 3) {
+      // no room beside: a spring pad on the far end launches the climber to a floor three rows up
+      for (const d of [dir, -dir]) {
+        for (let gap = 1; gap <= 2 && px < 0; gap++) {
+          const cand = d > 0 ? x1 + 1 + gap : x0 - gap - len;
+          if (cand < 1 || cand + len > w - 1) continue;
+          if (roomOk(y - 2, cand, cand + len - 1)) { px = cand; dir = d; rise = 3; padSide = d; }
+        }
+        if (px >= 0) break;
+      }
+    }
+    if (px < 0) break; // no room left: the exit goes on the last floor
+    if (rise === 3) { g[y][padSide > 0 ? x1 - 1 : x0 + 1] = 'o'; padFloor = f; } // a spring stands on the floor next to its end
+    y -= rise;
+    x0 = px; x1 = px + len - 1;
+    floorsList.push({ x0, x1, row: y + 1 });
+    if (rng() < 0.3) dir = -dir;
+    for (let x = px; x < px + len; x++) g[y + 1][x] = '#';
+    last = { px, len, y };
+    // hazards / mechanics on this floor (the floor row is y + 1, the air above it y)
     const roll = rng();
-    if (unlocked.includes('spikes') && roll < 0.18 * density && len >= 4) {
-      g[y - 1][px + 1 + Math.floor(rng() * (len - 2))] = '^';
-    } else if (unlocked.includes('vanish') && roll < 0.4 * density) {
-      const vx = px + Math.floor(rng() * len);
-      g[y][vx] = '=';
-    } else if (unlocked.includes('fake') && roll < 0.55 * density) {
-      g[y][px + Math.floor(rng() * len)] = '~';
-    }
+    const mid = px + 1 + Math.floor(rng() * (len - 2)); // never an end tile, so the landing and the take-off stay solid
+    if (unlocked.includes('spikes') && roll < 0.18 * density && len >= 4) g[y][mid] = '^';
+    else if (unlocked.includes('vanish') && roll < 0.4 * density) g[y + 1][mid] = '=';
+    else if (unlocked.includes('fake') && roll < 0.55 * density) g[y + 1][mid] = '~';
     if (unlocked.includes('gears') && rng() < 0.6) gearSpots.push({ x: px + Math.floor(rng() * len), y: y - 1 });
-    if (unlocked.includes('spring') && rng() < 0.22) g[y][px] = 'o';
-    if (unlocked.includes('movers') && rng() < 0.3 && f < floors - 1) {
-      const my = y - 2;
-      if (my > 1 && g[my][px] === '.') g[my][px] = rng() < 0.5 ? '-' : '|';
-    }
-    if (index >= 2 && rng() < 0.3) g[y][px + len - 1] = 'C';
+    // a spring standing on the floor (never on its end tiles): walking over it bounces the climber
+    if (unlocked.includes('spring') && len >= 4 && rng() < 0.22 && g[y][mid] === '.' && g[y + 1][mid] === '#') g[y][mid] = 'o';
+    // a moving platform in the floor's middle (it carries whoever stands on it)
+    if (unlocked.includes('movers') && len >= 5 && rng() < 0.3 && g[y + 1][px + 2] === '#' && g[y][px + 2] === '.') g[y + 1][px + 2] = rng() < 0.5 ? '-' : '|';
+    if (index >= 2 && rng() < 0.3 && g[y][px + len - 1] === '.') g[y][px + len - 1] = 'C';
   }
   // exit on the top floor
-  g[y][px] = 'E';
-  // gears placed deterministically
-  for (const s of gearSpots.slice(0, 3)) if (g[s.y] && g[s.y][s.x] === '.') g[s.y][s.x] = '*';
+  g[last.y][last.px + Math.floor(last.len / 2)] = 'E';
+  for (const sp of gearSpots.slice(0, 3)) if (g[sp.y] && g[sp.y][sp.x] === '.') g[sp.y][sp.x] = '*';
 
   const mechanics = unlocked.slice();
+  decorateStage(g, index, mechanics);
   const par = {
     ticks: Math.round((h * 30 + floors * 120) * (mastery ? 0.9 : 1)),
     moves: Math.round((w + floors * 8) * (mastery ? 0.85 : 1)),
@@ -271,6 +374,110 @@ export function dailyLevel(dateUtc) {
   };
 }
 
+// ---------------------------------------------------------------- daily tower
+
+export const TOWER_FLOORS = 26;
+// One tall tower per UTC day: the day's seed reshuffles its traps (all of them,
+// checkpoints every fifth floor); the day's best clear is the score.
+export function towerLevel(dateUtc) {
+  const d = dateUtc || new Date();
+  const key = d.toISOString().slice(0, 10);
+  const seed = hashString('trickstep-tower-v' + CONTENT_VERSION + '-' + key);
+  const rng = makeRng(seed);
+  const w = 26, h = TOWER_FLOORS * 2 + 8;
+  const g = emptyGrid(w, h);
+  let y = h - 3;
+  let px = 3 + Math.floor(rng() * 4);
+  g[y][px] = 'S';
+  for (let x = px - 2; x <= px + 2; x++) g[y + 1][x] = '#'; // the start ledge under the spawn
+  let x0 = px - 2, x1 = px + 2, dir = rng() < 0.5 ? 1 : -1;
+  const floorsList = [{ x0, x1, row: y + 1 }];
+  const roomOk = (row, lo, hi) => floorsList.every((fl) => {
+    const d = fl.row - row;
+    return d < 1 || d > 3 || fl.x1 < lo - 1 || fl.x0 > hi + 1;
+  });
+  let padFloor = -1, built = 1;
+  for (let f = 1; f < TOWER_FLOORS; f++) {
+    const len = 4 + Math.floor(rng() * 3);
+    const want = 1 + Math.floor(rng() * 3);
+    let cand = -1, rise = 1, padSide = 0;
+    for (const d of [dir, -dir]) {
+      for (let gap = want; gap <= want + 6 && cand < 0; gap++) {
+        const c = d > 0 ? x1 + 1 + gap : x0 - gap - len;
+        if (c < 1 || c + len > w - 1) continue;
+        if (roomOk(y, c, c + len - 1)) { cand = c; dir = d; }
+      }
+      if (cand >= 0) break;
+    }
+    if (cand < 0 && padFloor !== f - 1 && x1 - x0 >= 3) {
+      for (const d of [dir, -dir]) {
+        for (let gap = 1; gap <= 2 && cand < 0; gap++) {
+          const c = d > 0 ? x1 + 1 + gap : x0 - gap - len;
+          if (c < 1 || c + len > w - 1) continue;
+          if (roomOk(y - 2, c, c + len - 1)) { cand = c; dir = d; rise = 3; padSide = d; }
+        }
+        if (cand >= 0) break;
+      }
+    }
+    if (cand < 0 || y - rise < 3) break;
+    if (rise === 3) { g[y][padSide > 0 ? x1 - 1 : x0 + 1] = 'o'; padFloor = f; }
+    y -= rise;
+    px = cand; x0 = px; x1 = px + len - 1;
+    floorsList.push({ x0, x1, row: y + 1 });
+    built++;
+    if (rng() < 0.3) dir = -dir;
+    for (let x = px; x < px + len; x++) g[y + 1][x] = '#';
+    const roll = rng();
+    const mid = px + 1 + Math.floor(rng() * (len - 2));
+    if (f > 2 && roll < 0.14) g[y][mid] = '^';
+    else if (roll < 0.36) g[y + 1][mid] = '=';
+    else if (roll < 0.5) g[y + 1][mid] = '~';
+    else if (roll < 0.62) for (let x = px + 1; x < px + len - 1; x++) g[y + 1][x] = rng() < 0.5 ? '>' : '<';
+    else if (roll < 0.7) for (let x = px + 1; x < px + len - 1; x++) g[y + 1][x] = 'i';
+    if (rng() < 0.5 && g[y][px + len - 1] === '.') g[y][px + len - 1] = '*';
+    if (f % 5 === 0 && g[y][px] === '.') g[y][px] = 'C';
+  }
+  g[y][px + 1] = 'E';
+  const ascii = gridAscii(g);
+  return {
+    id: 'tower-' + key, index: 20 + (seed % 15), version: CONTENT_VERSION, seed,
+    name: 'Daily Tower — ' + key, ascii, mechanics: ['move', 'jump', 'gears', 'vanish', 'fake', 'spring', 'spikes', 'belt', 'ice'],
+    par: { ticks: TOWER_FLOORS * 130, moves: TOWER_FLOORS * 14 }, mastery: false,
+    theme: THEMES[seed % THEMES.length].id, tutorial: false, moveLimit: null, timeLimit: null,
+    dailyKey: key, tower: true,
+  };
+}
+
+// ---------------------------------------------------------------- scout badges
+
+// Trap types survived (clear a floor that has one) and exits reached.
+export const TRAP_BADGES = ['vanish', 'fake', 'spring', 'movers', 'spikes', 'belt', 'ice', 'stair', 'figure'];
+export const EXIT_BADGES = [8, 16, 24, 32, 40]; // Journey stage numbers
+// Badge milestones: how many badges earn each look for the climber.
+export const LOOKS = [{ id: 'plain', at: 0 }, { id: 'scarf', at: 3 }, { id: 'cap', at: 6 }, { id: 'crown', at: 10 }, { id: 'halo', at: 14 }];
+export function badgeKeys() {
+  return [...TRAP_BADGES.map((k) => 'badge-trap-' + k), ...EXIT_BADGES.map((n) => 'badge-exit-' + n), 'badge-tower'];
+}
+/** Badge keys earned by clearing `level`. */
+export function badgesFor(level) {
+  const out = [];
+  const glyph = { vanish: '=', fake: '~', spring: 'o', movers: '-|', spikes: '^', belt: '><', ice: 'i', stair: '$', figure: 'f' };
+  for (const k of TRAP_BADGES) if ([...glyph[k]].some((c) => level.ascii.includes(c))) out.push('badge-trap-' + k);
+  if (level.id && /^journey-\d+$/.test(level.id)) {
+    const n = level.index + 1;
+    for (const e of EXIT_BADGES) if (n >= e) out.push('badge-exit-' + e);
+  }
+  if (level.tower) out.push('badge-tower');
+  return out;
+}
+export function badgeCount(achievements) {
+  return badgeKeys().filter((k) => achievements && achievements[k]).length;
+}
+export function unlockedLooks(achievements) {
+  const n = badgeCount(achievements);
+  return LOOKS.filter((l) => n >= l.at).map((l) => l.id);
+}
+
 // ---------------------------------------------------------------- challenges
 
 export const CHALLENGES = [
@@ -278,12 +485,27 @@ export const CHALLENGES = [
   { id: 'chal-clock', name: 'Against the Clock', desc: 'Clear stage 12 before the tower bell tolls.', base: 11, moveLimit: null, timeLimit: 900 },
   { id: 'chal-ghost', name: 'Vanish Mastery', desc: 'Clear stage 22 with a tight move limit.', base: 21, moveLimit: 90, timeLimit: null },
   { id: 'chal-toll', name: 'The Long Toll', desc: 'Clear stage 30 under a hard time limit.', base: 29, moveLimit: null, timeLimit: 1400 },
+  // The long-fall rule: a miss drops you to the foot of the tower; Journey checkpoints stay as they are.
+  { id: 'chal-longfall', name: 'The Long Fall', desc: 'Clear stage 20 — a miss returns you to the foot of the tower.', base: 19, moveLimit: null, timeLimit: null, longFall: true },
+  // The second movement: ice, a trap rule of its own. Walk and jump as before; the exits stay.
+  { id: 'chal-ice-1', name: 'Second Movement I', desc: 'Ice keeps your momentum: stage 12 on ice.', base: 11, moveLimit: null, timeLimit: null, ice: true },
+  { id: 'chal-ice-2', name: 'Second Movement II', desc: 'Ice keeps your momentum: stage 18 on ice.', base: 17, moveLimit: null, timeLimit: null, ice: true },
+  { id: 'chal-ice-3', name: 'Second Movement III', desc: 'Ice keeps your momentum: stage 26 on ice.', base: 25, moveLimit: null, timeLimit: null, ice: true },
+  { id: 'chal-ice-4', name: 'Second Movement IV', desc: 'Ice keeps your momentum: stage 34 on ice.', base: 33, moveLimit: null, timeLimit: null, ice: true },
 ];
+
+// A stage with its platforms (all but their end tiles) turned to ice.
+function iceStage(base) {
+  const g = base.ascii.split('\n').map((r) => r.split(''));
+  for (const r of runsOf(g, 3)) for (let x = r.x0 + 1; x < r.x1; x++) if (g[r.y - 1][x] !== '^') g[r.y][x] = 'i';
+  return { ...base, ascii: gridAscii(g), mechanics: [...base.mechanics, 'ice'] };
+}
 
 export function challengeLevel(id) {
   const c = CHALLENGES.find(c => c.id === id);
   if (!c) throw new Error('unknown challenge: ' + id);
-  const base = generateStage(c.base);
+  let base = generateStage(c.base);
+  if (c.ice) base = iceStage(base);
   return {
     ...base,
     id: c.id,
@@ -291,6 +513,7 @@ export function challengeLevel(id) {
     moveLimit: c.moveLimit,
     timeLimit: c.timeLimit,
     challenge: true,
+    ...(c.longFall ? { longFall: true } : {}),
   };
 }
 
@@ -311,7 +534,8 @@ export function validateLevel(def) {
     // solid — it is sometimes solid — and fake as not solid). A cell is
     // standable if the tile below may be solid and the cell + headroom is open.
     const solidish = (t) => t === TILE.SOLID || t === TILE.BRASS || t === TILE.VANISH ||
-      t === TILE.MOVER_H || t === TILE.MOVER_V || t === TILE.SPRING;
+      t === TILE.MOVER_H || t === TILE.MOVER_V || t === TILE.SPRING ||
+      t === TILE.BELT_R || t === TILE.BELT_L || t === TILE.ICE;
     const open = (t) => t !== TILE.SOLID && t !== TILE.BRASS && t !== TILE.FAKE;
     const idx = (x, y) => y * map.w + x;
     const seen = new Set();
@@ -347,6 +571,7 @@ export function validateAll() {
   for (const t of TUTORIALS) report.push({ id: t.id, ...validateLevel(t) });
   for (let i = 0; i < JOURNEY_COUNT; i++) report.push({ id: 'journey-' + i, ...validateLevel(journeyStage(i)) });
   for (const c of CHALLENGES) report.push({ id: c.id, ...validateLevel(challengeLevel(c.id)) });
+  report.push({ id: 'tower-sample', ...validateLevel(towerLevel(new Date(Date.UTC(2026, 0, 1)))) });
   report.push({ id: 'daily-sample', ...validateLevel(dailyLevel(new Date(Date.UTC(2026, 0, 1)))) });
   return report;
 }
@@ -360,5 +585,6 @@ export function getLevel(ref) {
   }
   if (ref.startsWith('daily-')) return dailyLevel(new Date(ref.slice(6) + 'T00:00:00Z'));
   if (ref.startsWith('chal-')) return challengeLevel(ref);
+  if (ref.startsWith('tower-')) return towerLevel(new Date(ref.slice(6) + 'T00:00:00Z'));
   throw new Error('unknown level ref: ' + ref);
 }
